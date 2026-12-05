@@ -1,5 +1,6 @@
 
 import asyncio
+import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -48,11 +49,19 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
     try:
         while True:
 
-            # Receive a message from the client
-            data = await websocket.receive_json()
+            # Receive and validate JSON
+            try:
+                data = await websocket.receive_json()
+
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                await manager.send_personal_message(websocket, {
+                    "type": "error",
+                    "detail": "Invalid JSON format."
+                })
+                continue
 
             if not isinstance(data, dict):
-                await websocket.send_json({
+                await manager.send_personal_message(websocket, {
                     "type": "error",
                     "detail": "Invalid message format."
                 })
@@ -65,12 +74,14 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
             if (
                 not isinstance(client_id, str)
                 or not client_id.strip()
+                or len(client_id) > 100
                 or not isinstance(content, str)
                 or not content.strip()
+                or len(content) > 5000
             ):
-                await websocket.send_json({
+                await manager.send_personal_message(websocket, {
                     "type": "error",
-                    "detail": "Message ID and content are required."
+                    "detail": "Invalid message ID or content."
                 })
                 continue
 
@@ -85,7 +96,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
                 )
 
             except ValueError as error:
-                await websocket.send_json({
+                await manager.send_personal_message(websocket, {
                     "type": "error",
                     "detail": str(error)
                 })
@@ -94,7 +105,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
             message = result["message"]
 
             # Confirm successful storage
-            await websocket.send_json({
+            await manager.send_personal_message(websocket, {
                 "type": "ack",
                 "client_id": client_id,
                 "id": message["id"]
