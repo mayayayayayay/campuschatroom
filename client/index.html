@@ -28,6 +28,22 @@
     <aside id="sidebar">
       <header><b id="me"></b> <button id="logout">Log out</button></header>
       <h2>Chats</h2>
+      <div id="new-buttons">
+        <button id="new-dm">+ Chat</button>
+        <button id="new-group">+ Group</button>
+      </div>
+
+      <!-- New chat / new group panel (hidden until a + button is pressed) -->
+      <div id="new-panel" hidden>
+        <h3 id="new-title"></h3>
+        <input id="group-name" placeholder="Group name" maxlength="50">
+        <input id="user-search" placeholder="Search people">
+        <ul id="user-list"></ul>
+        <p id="new-error" role="alert"></p>
+        <button id="new-create">Create group</button>
+        <button id="new-cancel">Cancel</button>
+      </div>
+
       <ul id="room-list"></ul>
     </aside>
     <main id="chat">

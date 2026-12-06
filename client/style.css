@@ -42,6 +42,7 @@ html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
   body.in-chat #chat { display: flex; }
   #back { display: inline; }
 }
+
 /* ===== Colour theme (paste at the END of style.css) =====
    Change the colours in one place: the variables below. */
 :root {
@@ -89,3 +90,19 @@ body { background: linear-gradient(135deg, var(--bg-1), var(--bg-2)); }
 #input { border: 1px solid #d6d3ff; border-radius: 10px; padding: 8px; }
 #logout { background: #e17055; color: white; border: none; border-radius: 8px; padding: 4px 10px; }
 
+/* ===== New chat / new group (paste at the END of style.css) ===== */
+#new-buttons { display: flex; gap: 6px; margin-bottom: 8px; }
+#new-buttons button, #new-panel button {
+  flex: 1; padding: 8px; border: none; border-radius: 10px; color: white; background: var(--main); cursor: pointer;
+}
+#new-group { background: var(--accent) !important; }
+#new-cancel { background: #b2bec3 !important; }
+#new-panel { background: var(--card); border-radius: 12px; padding: 10px; margin-bottom: 8px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); }
+#new-panel h3 { margin: 0 0 8px; color: var(--main); }
+#new-panel input { width: 100%; padding: 8px; margin-bottom: 6px; font-size: 16px; border: 1px solid #d6d3ff; border-radius: 10px; }
+#user-list { list-style: none; margin: 0 0 6px; padding: 0; max-height: 200px; overflow-y: auto; }
+#user-list li { padding: 8px; border-radius: 8px; cursor: pointer; }
+#user-list li:hover { background: #ecebff; }
+#user-list li.picked { background: var(--accent); color: white; }
+#user-list li.picked::before { content: '✓ '; }
+#new-error { color: #c0392b; min-height: 1em; margin: 4px 0; }

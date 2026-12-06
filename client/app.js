@@ -1,6 +1,6 @@
 // =====================================================================
 // Campus Chat client (Student 3)
-// Parts: 1 login + chat list, 2 messages + outbox + HTTP polling, 3 WebSocket
+// Parts: 1 login + chat list, 2 messages + outbox + HTTP polling, 3 WebSocket, 4 new chat / group
 // Matches Rawan's REST API on branch p1-database:
 //   POST /api/register, POST /api/login -> { access_token, user: { username } }
 //   GET  /api/rooms -> { rooms: [ { room_id, room_name } ] }
@@ -88,7 +88,7 @@ function renderRoomList() {
   list.replaceChildren();                       // empty the list, then rebuild it
   for (const [id, room] of Object.entries(state.rooms)) {
     const li = document.createElement('li');
-    li.textContent = room.name;                 // textContent: shown as text, never as HTML
+    li.textContent = displayName(room.name);    // textContent: shown as text, never as HTML
     if (room.unread) {
       const badge = document.createElement('span');
       badge.className = 'badge';
@@ -104,7 +104,7 @@ function renderRoomList() {
 function openRoom(roomId) {
   state.current = roomId;
   state.rooms[roomId].unread = 0;
-  $('#chat-title').textContent = state.rooms[roomId].name;
+  $('#chat-title').textContent = displayName(state.rooms[roomId].name);
   document.body.classList.add('in-chat');       // phone: show the chat, hide the list
   renderRoomList();
   renderMessages();                             // show this chat's messages
@@ -358,6 +358,106 @@ function setMode(mode) {
 
 // Phone came back online: reconnect straight away instead of waiting.
 window.addEventListener('online', () => { if (state.token) setMode(state.mode); });
+
+// ---------- Part 4: new 1:1 chat and new group ----------
+// Uses the endpoints agreed with Rawan (see api-for-rawan.txt):
+//   GET  /api/users                         -> { users: [ { user_id, username } ] }
+//   POST /api/dm     { username }            -> { room: { room_id, room_name } }  (returns the old chat if it exists)
+//   POST /api/rooms  { room_name, members }   -> { room: { room_id, room_name } }  (I am added automatically)
+// A 1:1 chat is stored as a room named "dm:alice:bob", so the list shows the OTHER person's name.
+
+function displayName(roomName) {
+  if (!roomName.startsWith('dm:')) return roomName;            // a group: show its name
+  const other = roomName.slice(3).split(':').find((u) => u.toLowerCase() !== state.me.toLowerCase());
+  return other || roomName.slice(3);                            // a 1:1 chat: show the other person
+}
+
+let newKind = null;          // 'dm' or 'group' while the panel is open
+let people = [];             // everyone I can chat with
+const picked = new Set();    // usernames ticked for a new group
+
+async function openNewPanel(kind) {
+  newKind = kind;
+  picked.clear();
+  $('#new-title').textContent = kind === 'dm' ? 'New chat' : 'New group';
+  $('#group-name').hidden = kind !== 'group';                  // only groups need a name
+  $('#new-create').hidden = kind !== 'group';                  // 1:1: just tap a person
+  $('#group-name').value = '';
+  $('#user-search').value = '';
+  $('#new-error').textContent = '';
+  $('#new-panel').hidden = false;
+  try {
+    const res = await api('/api/users');
+    people = res.users.filter((u) => u.username.toLowerCase() !== state.me.toLowerCase());
+  } catch (err) {
+    people = [];
+    $('#new-error').textContent = err.message;
+  }
+  renderPeople();
+}
+
+function closeNewPanel() {
+  $('#new-panel').hidden = true;
+  newKind = null;
+}
+
+function renderPeople() {
+  const list = $('#user-list');
+  list.replaceChildren();
+  const search = $('#user-search').value.trim().toLowerCase();
+  for (const u of people.filter((p) => p.username.toLowerCase().includes(search))) {
+    const li = document.createElement('li');
+    li.textContent = u.username;                                // textContent: safe for any name
+    if (picked.has(u.username)) li.classList.add('picked');
+    li.addEventListener('click', () => {
+      if (newKind === 'dm') return startDm(u.username);         // 1:1: open the chat straight away
+      picked.has(u.username) ? picked.delete(u.username) : picked.add(u.username); // group: tick / untick
+      renderPeople();
+    });
+    list.append(li);
+  }
+  if (!list.children.length) $('#new-error').textContent ||= 'No people found.';
+}
+
+async function startDm(username) {
+  try {
+    const res = await api('/api/dm', { method: 'POST', body: JSON.stringify({ username }) });
+    afterCreate(res.room);
+  } catch (err) {
+    $('#new-error').textContent = err.message;
+  }
+}
+
+async function createGroup() {
+  const name = $('#group-name').value.trim();
+  if (!name) return ($('#new-error').textContent = 'Give the group a name.');
+  if (name.toLowerCase().startsWith('dm:')) return ($('#new-error').textContent = 'Group names cannot start with "dm:".');
+  if (picked.size < 2) return ($('#new-error').textContent = 'Pick at least 2 people.');
+  try {
+    const res = await api('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ room_name: name, members: [...picked] }),
+    });
+    afterCreate(res.room);
+  } catch (err) {
+    $('#new-error').textContent = err.message;                  // e.g. "Room name already exists."
+  }
+}
+
+function afterCreate(room) {
+  state.rooms[room.room_id] ||= { name: room.room_name, messages: [], lastSeen: 0, unread: 0 };
+  closeNewPanel();
+  renderRoomList();
+  if (state.mode === 'ws') connectRoom(room.room_id);          // live updates for the new chat at once
+  syncRoom(room.room_id).catch(() => {});                       // old messages if the chat already existed
+  openRoom(room.room_id);
+}
+
+$('#new-dm').addEventListener('click', () => openNewPanel('dm'));
+$('#new-group').addEventListener('click', () => openNewPanel('group'));
+$('#new-cancel').addEventListener('click', closeNewPanel);
+$('#new-create').addEventListener('click', createGroup);
+$('#user-search').addEventListener('input', () => { $('#new-error').textContent = ''; renderPeople(); });
 
 // Already logged in from before? Go straight to the chat screen.
 if (state.token) startChat(state.mode);
