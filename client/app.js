@@ -1,46 +1,280 @@
-/* ===== Colour theme (paste at the END of style.css) =====
-   Change the colours in one place: the variables below. */
-:root {
-  --main: #6c5ce7;          /* purple: buttons, header */
-  --main-dark: #5a4bd6;
-  --accent: #00b894;        /* green: my messages */
-  --bg-1: #a29bfe;          /* background gradient */
-  --bg-2: #74b9ff;
-  --card: #ffffff;
-  --their-msg: #f1f0ff;     /* other people's messages */
+// =====================================================================
+// Campus Chat client (Student 3)
+// Part 1: state, helpers, login / register / logout, chat list
+// Matches Rawan's REST API on branch p1-database:
+//   POST /api/register, POST /api/login -> { access_token, user: { username } }
+//   GET  /api/rooms -> { rooms: [ { room_id, room_name } ] }
+// =====================================================================
+
+// ---------- Everything the client knows, in one place ----------
+const state = {
+  token: localStorage.getItem('token'),          // login token, kept after a page reload
+  me: localStorage.getItem('username'),           // my username
+  mode: localStorage.getItem('mode') || 'ws',     // 'ws' or 'http'
+  rooms: {},       // room_id -> { name, messages: [], lastSeen: 0, unread: 0 }
+  current: null,   // room_id of the chat on screen
+  seen: new Set(), // server message ids already shown: blocks duplicates
+  outbox: JSON.parse(localStorage.getItem('outbox') || '[]'), // sent but not yet confirmed
+};
+
+// Short helper: $('#id') finds an element on the page.
+const $ = (selector) => document.querySelector(selector);
+
+// ---------- Unique id for every message I send ----------
+// crypto.randomUUID() only exists on HTTPS pages, and the phones use plain http://
+function makeClientId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-/* Login screen: gradient background and a white card */
-body { background: linear-gradient(135deg, var(--bg-1), var(--bg-2)); }
-#login-view {
-  background: var(--card);
-  border-radius: 16px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
-  margin-top: 60px;
+// ---------- One wrapper for every HTTP call ----------
+// Adds the token, and turns server errors into readable messages.
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(state.token ? { Authorization: 'Bearer ' + state.token } : {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && state.token) logout();          // token expired: back to login
+  if (!res.ok) {
+    // FastAPI sends "detail" as text, or as a list for invalid input
+    const detail = Array.isArray(data.detail) ? data.detail[0].msg : data.detail;
+    throw new Error(detail || res.statusText);
+  }
+  return data;
 }
-#login-view h1 { color: var(--main); text-align: center; }
-#auth-form input, #auth-form select { border: 1px solid #d6d3ff; border-radius: 10px; }
-#auth-form button {
-  border: none; border-radius: 10px; color: white; background: var(--main); cursor: pointer;
+
+// ---------- Login and register ----------
+$('#auth-form').addEventListener('submit', async (event) => {
+  event.preventDefault();                       // stop the browser from reloading the page
+  const action = event.submitter.value;         // 'login' or 'register': which button was pressed
+  const body = JSON.stringify({
+    username: $('#username').value.trim(),
+    password: $('#password').value,
+  });
+  try {
+    const res = await api('/api/' + action, { method: 'POST', body });
+    state.token = res.access_token;
+    state.me = res.user.username;
+    localStorage.setItem('token', state.token);
+    localStorage.setItem('username', state.me);
+    startChat($('#mode-select').value);
+  } catch (err) {
+    $('#auth-error').textContent = err.message; // e.g. "Invalid username or password."
+  }
+});
+
+// ---------- Logout ----------
+function logout() {
+  localStorage.clear();      // forget token, username, outbox and mode
+  location.reload();         // back to the login screen
 }
-#auth-form button:hover { background: var(--main-dark); }
-#auth-form button[value="register"] { background: var(--accent); }
+$('#logout').addEventListener('click', logout);
 
-/* Chat screen */
-#chat-view { background: var(--card); }
-#sidebar { background: #f8f7ff; }
-#sidebar header { color: var(--main); font-weight: 600; }
-#room-list li:hover { background: #ecebff; }
-#room-list li.active { background: var(--main); color: white; }
-.badge { background: #e17055; }
+// ---------- Chat list ----------
+async function loadRooms() {
+  const res = await api('/api/rooms');
+  for (const room of res.rooms) {
+    state.rooms[room.room_id] ||= { name: room.room_name, messages: [], lastSeen: 0, unread: 0 };
+  }
+  renderRoomList();
+}
 
-#chat header { background: var(--main); color: white; }
-#chat header button { background: white; color: var(--main); border: none; border-radius: 8px; padding: 4px 10px; }
-#messages { background: #fbfbff; }
-.msg { background: var(--their-msg); }
-.msg.mine { background: var(--accent); color: white; }
-.msg.mine small { color: #e6fff8; }
+function renderRoomList() {
+  const list = $('#room-list');
+  list.replaceChildren();                       // empty the list, then rebuild it
+  for (const [id, room] of Object.entries(state.rooms)) {
+    const li = document.createElement('li');
+    li.textContent = room.name;                 // textContent: shown as text, never as HTML
+    if (room.unread) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = room.unread;
+      li.append(badge);
+    }
+    if (Number(id) === state.current) li.classList.add('active');
+    li.addEventListener('click', () => openRoom(Number(id)));
+    list.append(li);
+  }
+}
 
-#send-form button { background: var(--main); color: white; border: none; border-radius: 10px; }
-#input { border: 1px solid #d6d3ff; border-radius: 10px; padding: 8px; }
-#logout { background: #e17055; color: white; border: none; border-radius: 8px; padding: 4px 10px; }
+function openRoom(roomId) {
+  state.current = roomId;
+  state.rooms[roomId].unread = 0;
+  $('#chat-title').textContent = state.rooms[roomId].name;
+  document.body.classList.add('in-chat');       // phone: show the chat, hide the list
+  renderRoomList();
+  renderMessages();                             // show this chat's messages
+}
+$('#back').addEventListener('click', () => document.body.classList.remove('in-chat'));
+
+// ---------- Switch from the login screen to the chat screen ----------
+async function startChat(mode) {
+  state.mode = mode;
+  localStorage.setItem('mode', mode);
+  $('#login-view').hidden = true;
+  $('#chat-view').hidden = false;
+  $('#me').textContent = state.me;
+  $('#mode').textContent = mode === 'ws' ? 'WebSocket' : 'HTTP polling';
+  try {
+    await loadRooms();
+  } catch (err) {
+    $('#status').textContent = 'Server not reachable';
+  }
+  setMode(mode);                                // start receiving messages
+}
+
+// =====================================================================
+// Part 2: showing messages, sending with an outbox, sync, HTTP polling
+// Rawan's API:
+//   POST /api/messages { client_id, room_id, content } -> { message, created }
+//   GET  /api/messages?room_id=1&last_seen=0&limit=100 -> { messages: [...] }
+// =====================================================================
+
+// ---------- Receive: every message from the server comes through here ----------
+function receive(msg) {
+  if (state.seen.has(msg.id)) return;         // already shown: ignore the duplicate
+  state.seen.add(msg.id);
+  removeFromOutbox(msg.client_id);            // my own message came back = it is stored
+  const room = state.rooms[msg.room_id] ||= { name: 'Room ' + msg.room_id, messages: [], lastSeen: 0, unread: 0 };
+  room.messages.push(msg);
+  if (msg.room_id === state.current) {
+    renderMessages();
+  } else {
+    room.unread++;                            // another chat: show a badge instead
+    renderRoomList();
+  }
+}
+
+// ---------- Draw the open chat ----------
+function renderMessages() {
+  const list = $('#messages');
+  list.replaceChildren();
+  if (!state.current) return;
+  const confirmed = [...state.rooms[state.current].messages].sort((a, b) => a.id - b.id);
+  for (const m of confirmed) list.append(bubble(m, false));
+  for (const m of state.outbox.filter((o) => o.room_id === state.current)) list.append(bubble(m, true));
+  list.scrollTop = list.scrollHeight;         // jump to the newest message
+}
+
+function bubble(m, pending) {
+  const li = document.createElement('li');
+  const mine = pending || m.sender === state.me;
+  li.className = 'msg' + (mine ? ' mine' : '') + (pending ? ' pending' : '');
+  const text = document.createElement('div');
+  text.className = 'text';
+  text.dir = 'auto';                          // Arabic right-to-left, English left-to-right
+  text.textContent = m.content;               // NEVER innerHTML: < > " \ show exactly as typed
+  const meta = document.createElement('small');
+  meta.textContent = pending ? 'sending...' : `${m.sender} · ${new Date(m.timestamp).toLocaleTimeString()}`;
+  li.append(text, meta);
+  return li;
+}
+
+// ---------- Outbox: messages sent but not yet confirmed ----------
+function saveOutbox() {
+  // "sending" is only a temporary flag, so it is not saved
+  localStorage.setItem('outbox', JSON.stringify(state.outbox.map(({ sending, ...item }) => item)));
+}
+
+function removeFromOutbox(clientId) {
+  state.outbox = state.outbox.filter((o) => o.client_id !== clientId);
+  saveOutbox();
+}
+
+$('#send-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const content = $('#input').value;
+  if (!content.trim() || !state.current) return;   // block empty messages
+  const item = { client_id: makeClientId(), room_id: state.current, content };
+  state.outbox.push(item);                          // 1. remember it BEFORE sending
+  saveOutbox();
+  $('#input').value = '';
+  renderMessages();                                 // shows it greyed out: "sending..."
+  sendOne(item);                                    // 2. try to send it now
+});
+
+async function sendOne(item) {
+  if (item.sending) return;                         // already on its way
+  item.sending = true;
+  try {
+    const res = await api('/api/messages', {
+      method: 'POST',
+      body: JSON.stringify({ client_id: item.client_id, room_id: item.room_id, content: item.content }),
+    });
+    receive({ ...res.message, sender: state.me });  // the reply is the acknowledgement
+  } catch {
+    // offline: it stays in the outbox and is retried later with the SAME client_id
+  } finally {
+    item.sending = false;
+  }
+}
+
+// Resend everything not yet confirmed (after reconnecting, and on every poll).
+function flushOutbox() {
+  for (const item of [...state.outbox]) sendOne(item);
+}
+
+// ---------- Sync: fetch every message I have not received yet ----------
+async function syncRoom(roomId) {
+  const room = state.rooms[roomId];
+  while (true) {
+    const res = await api(`/api/messages?room_id=${roomId}&last_seen=${room.lastSeen}&limit=100`);
+    res.messages.forEach(receive);
+    if (res.messages.length) room.lastSeen = res.messages[res.messages.length - 1].id; // only past what we really got
+    if (res.messages.length < 100) break;           // last page
+  }
+}
+
+let syncing = null;
+function syncAll() {
+  // syncing ||= ... makes sure two syncs never run at the same time
+  syncing ||= (async () => {
+    try {
+      await loadRooms();                            // pick up chats created since last time
+      for (const id of Object.keys(state.rooms)) await syncRoom(Number(id)); // EVERY chat, not only the open one
+    } finally {
+      syncing = null;
+    }
+  })();
+  return syncing;
+}
+
+// ---------- Protocol 1: HTTP polling ----------
+let polling = false;
+function startPolling() {
+  polling = true;
+  const tick = async () => {
+    if (!polling) return;
+    try {
+      await syncAll();
+      flushOutbox();
+      setStatus(true);
+    } catch {
+      setStatus(false);                             // network down: just try again next tick
+    }
+    setTimeout(tick, 500);                          // every 500 ms, so delivery stays under ~1 s
+  };
+  tick();
+}
+function stopPolling() { polling = false; }
+
+function setStatus(online) {
+  $('#status').textContent = online ? '● online' : '○ offline';
+}
+
+// ---------- Mode ----------
+// For now both modes use polling. Part 3 adds the real WebSocket mode.
+function setMode(mode) {
+  stopPolling();
+  state.mode = mode;
+  localStorage.setItem('mode', mode);
+  $('#mode').textContent = mode === 'ws' ? 'WebSocket' : 'HTTP polling';
+  startPolling();
+}
+
+// Already logged in from before? Go straight to the chat screen.
+if (state.token) startChat(state.mode);
