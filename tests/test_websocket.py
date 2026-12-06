@@ -7,8 +7,8 @@ import httpx
 import websockets
 
 
-BASE_URL = "http://localhost:8080"
-WS_URL = "ws://localhost:8080"
+BASE_URL = "http://127.0.0.1:8000"
+WS_URL = "ws://127.0.0.1:8000"
 
 
 def login(username):
