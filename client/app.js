@@ -1,6 +1,6 @@
 // =====================================================================
 // Campus Chat client (Student 3)
-// Parts: 1 login + chat list, 2 messages + outbox + HTTP polling, 3 WebSocket, 4 new chat / group
+// Parts: 1 login + chat list, 2 messages + outbox + HTTP polling, 3 WebSocket, 4 new chat / group, 5 avatars + typing
 // Matches Rawan's REST API on branch p1-database:
 //   POST /api/register, POST /api/login -> { access_token, user: { username } }
 //   GET  /api/rooms -> { rooms: [ { room_id, room_name } ] }
@@ -88,7 +88,7 @@ function renderRoomList() {
   list.replaceChildren();                       // empty the list, then rebuild it
   for (const [id, room] of Object.entries(state.rooms)) {
     const li = document.createElement('li');
-    li.textContent = displayName(room.name);    // textContent: shown as text, never as HTML
+    li.append(avatar(displayName(room.name)), displayName(room.name)); // strings are added as text, never as HTML
     if (room.unread) {
       const badge = document.createElement('span');
       badge.className = 'badge';
@@ -108,6 +108,7 @@ function openRoom(roomId) {
   document.body.classList.add('in-chat');       // phone: show the chat, hide the list
   renderRoomList();
   renderMessages();                             // show this chat's messages
+  renderTyping();
 }
 $('#back').addEventListener('click', () => document.body.classList.remove('in-chat'));
 
@@ -118,7 +119,8 @@ async function startChat(mode) {
   $('#login-view').hidden = true;
   $('#chat-view').hidden = false;
   $('#me').textContent = state.me;
-  $('#mode').textContent = mode === 'ws' ? 'WebSocket' : 'HTTP polling';
+  $('#me').before(avatar(state.me));
+  $('#mode').textContent = mode === 'ws' ? '⚡ WebSocket' : '🔁 HTTP polling';
   try {
     await loadRooms();
   } catch (err) {
@@ -139,6 +141,7 @@ function receive(msg) {
   if (state.seen.has(msg.id)) return;         // already shown: ignore the duplicate
   state.seen.add(msg.id);
   removeFromOutbox(msg.client_id);            // my own message came back = it is stored
+  stopTyping(msg.room_id, msg.sender);        // they sent it, so they stopped typing
   const room = state.rooms[msg.room_id] ||= { name: 'Room ' + msg.room_id, messages: [], lastSeen: 0, unread: 0 };
   room.messages.push(msg);
   if (msg.room_id === state.current) {
@@ -150,28 +153,87 @@ function receive(msg) {
 }
 
 // ---------- Draw the open chat ----------
+const drawn = new Set();       // client_ids already on screen: only NEW bubbles get the pop animation
+
 function renderMessages() {
   const list = $('#messages');
   list.replaceChildren();
   if (!state.current) return;
   const confirmed = [...state.rooms[state.current].messages].sort((a, b) => a.id - b.id);
-  for (const m of confirmed) list.append(bubble(m, false));
-  for (const m of state.outbox.filter((o) => o.room_id === state.current)) list.append(bubble(m, true));
+  const pending = state.outbox.filter((o) => o.room_id === state.current);
+  let lastDay = null;
+  for (const m of confirmed) {
+    const day = dayLabel(m.timestamp);
+    if (day !== lastDay) list.append(dayDivider(day));       // "Today", "Yesterday", or a date
+    lastDay = day;
+    list.append(bubble(m, false));
+  }
+  for (const m of pending) list.append(bubble(m, true));
   list.scrollTop = list.scrollHeight;         // jump to the newest message
 }
 
-function bubble(m, pending) {
+function dayLabel(timestamp) {
+  const d = new Date(timestamp);
+  const today = new Date();
+  const yesterday = new Date(Date.now() - 86400000);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString();
+}
+
+function dayDivider(text) {
   const li = document.createElement('li');
+  li.className = 'day';
+  const span = document.createElement('span');
+  span.textContent = text;
+  li.append(span);
+  return li;
+}
+
+// ---------- Avatars: a coloured circle with the first letter ----------
+const COLORS = ['#e17055', '#0984e3', '#00b894', '#fdcb6e', '#e84393', '#6c5ce7', '#00cec9', '#d63031'];
+function colorOf(name) {
+  let h = 0;
+  for (const c of name.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 997;
+  return COLORS[h % COLORS.length];           // same name -> always the same colour
+}
+function avatar(name) {
+  const span = document.createElement('span');
+  span.className = 'avatar';
+  span.style.background = colorOf(name);
+  span.textContent = [...name][0] || '?';      // [...name] so an emoji or Arabic letter is not cut in half
+  return span;
+}
+
+function bubble(m, pending) {
   const mine = pending || m.sender === state.me;
-  li.className = 'msg' + (mine ? ' mine' : '') + (pending ? ' pending' : '');
+  const row = document.createElement('li');
+  row.className = 'msg-row' + (mine ? ' mine' : '');
+
+  const box = document.createElement('div');
+  box.className = 'msg' + (mine ? ' mine' : '') + (pending ? ' pending' : '');
+  if (!drawn.has(m.client_id)) box.classList.add('new');     // pop only the first time
+  drawn.add(m.client_id);
+
+  if (!mine) {
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.style.color = colorOf(m.sender);
+    who.textContent = m.sender;
+    box.append(who);
+  }
   const text = document.createElement('div');
   text.className = 'text';
   text.dir = 'auto';                          // Arabic right-to-left, English left-to-right
   text.textContent = m.content;               // NEVER innerHTML: < > " \ show exactly as typed
   const meta = document.createElement('small');
-  meta.textContent = pending ? 'sending...' : `${m.sender} · ${new Date(m.timestamp).toLocaleTimeString()}`;
-  li.append(text, meta);
-  return li;
+  const time = new Date(m.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  meta.textContent = pending ? '🕓 sending...' : time + (mine ? ' ✓' : '');   // ✓ = stored on the server
+  box.append(text, meta);
+
+  if (!mine) row.append(avatar(m.sender));
+  row.append(box);
+  return row;
 }
 
 // ---------- Outbox: messages sent but not yet confirmed ----------
@@ -264,7 +326,7 @@ function startPolling() {
 function stopPolling() { polling = false; }
 
 function setStatus(online) {
-  $('#status').textContent = online ? '● online' : '○ offline';
+  $('#status').textContent = online ? '🟢 online' : '🔴 offline';
 }
 
 // ---------- Protocol 2: WebSocket ----------
@@ -300,6 +362,8 @@ function connectRoom(roomId) {
       removeFromOutbox(data.client_id);             // stored on the server: stop resending
       if (!state.seen.has(data.id)) syncRoom(roomId).catch(() => {}); // fetch it if no broadcast came
       if (roomId === state.current) renderMessages();
+    } else if (data.type === 'typing') {
+      if (data.sender !== state.me) showTyping(roomId, data.sender);
     } else if (data.type === 'error') {
       console.warn('Server error:', data.detail);
     }
@@ -351,7 +415,7 @@ function setMode(mode) {
   stopWebSocket();
   state.mode = mode;
   localStorage.setItem('mode', mode);
-  $('#mode').textContent = mode === 'ws' ? 'WebSocket' : 'HTTP polling';
+  $('#mode').textContent = mode === 'ws' ? '⚡ WebSocket' : '🔁 HTTP polling';
   if (mode === 'ws') startWebSocket();
   else startPolling();
 }
@@ -458,6 +522,51 @@ $('#new-group').addEventListener('click', () => openNewPanel('group'));
 $('#new-cancel').addEventListener('click', closeNewPanel);
 $('#new-create').addEventListener('click', createGroup);
 $('#user-search').addEventListener('input', () => { $('#new-error').textContent = ''; renderPeople(); });
+
+// ---------- Part 5: "is typing..." (WebSocket mode only) ----------
+// While I type, tell the server at most once every 2 s: { type: 'typing' }.
+// Student 2's server forwards it to the room as { type: 'typing', sender }.
+// Polling mode has no live connection, so it does not show typing.
+const typing = {};           // room_id -> { username: time of their last typing signal }
+let lastTypingSent = 0;
+
+$('#input').addEventListener('input', () => {
+  if (state.mode !== 'ws' || !state.current) return;
+  if (Date.now() - lastTypingSent < 2000) return;           // not more than once every 2 s
+  const ws = sockets[state.current];
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'typing' }));
+    lastTypingSent = Date.now();
+  }
+});
+
+function showTyping(roomId, username) {
+  (typing[roomId] ||= {})[username] = Date.now();
+  renderTyping();
+}
+
+function stopTyping(roomId, username) {
+  if (typing[roomId]) delete typing[roomId][username];
+  renderTyping();
+}
+
+function renderTyping() {
+  const now = Date.now();
+  const names = Object.entries(typing[state.current] || {})
+    .filter(([, time]) => now - time < 3000)                // forget anyone silent for 3 s
+    .map(([name]) => name);
+  const box = $('#typing');
+  box.hidden = names.length === 0;
+  box.replaceChildren();
+  if (!names.length) return;
+  const text = document.createElement('span');
+  text.textContent = names.length === 1 ? `${names[0]} is typing` : `${names.join(', ')} are typing`;
+  const dots = document.createElement('span');
+  dots.className = 'dots';
+  dots.append(...[1, 2, 3].map(() => document.createElement('i')));
+  box.append(text, dots);
+}
+setInterval(renderTyping, 1000);              // hides the indicator when they stop
 
 // Already logged in from before? Go straight to the chat screen.
 if (state.token) startChat(state.mode);
