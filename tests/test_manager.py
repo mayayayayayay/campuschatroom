@@ -77,3 +77,27 @@ def test_room_isolation():
 
     assert client1.messages == [message]
     assert client2.messages == []
+def test_slow_client_timeout():
+
+    class SlowWebSocket(FakeWebSocket):
+        async def send_json(self, message):
+            await asyncio.sleep(10)
+
+    async def run_test():
+        manager = ConnectionManager()
+
+        slow_client = SlowWebSocket()
+        normal_client = FakeWebSocket()
+
+        await manager.connect(slow_client, 1)
+        await manager.connect(normal_client, 1)
+
+        message = {"content": "Timeout test"}
+
+        await manager.broadcast(1, message)
+
+        assert normal_client.messages == [message]
+        assert manager.connection_count() == 1
+        assert slow_client not in manager.send_locks
+
+    asyncio.run(run_test())

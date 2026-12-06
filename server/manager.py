@@ -1,4 +1,3 @@
-
 import asyncio
 
 from fastapi import WebSocket
@@ -37,7 +36,10 @@ class ConnectionManager:
             return
 
         async with lock:
-            await websocket.send_json(message)
+            await asyncio.wait_for(
+                websocket.send_json(message),
+                timeout=2.0
+            )
 
     async def broadcast(self, room_id: int, message: dict):
         connections = list(
