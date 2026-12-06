@@ -1,0 +1,91 @@
+/* ===== Basics ===== */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }      /* otherwise display:flex below would beat the hidden attribute */
+html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+
+/* ===== Login screen ===== */
+#login-view { max-width: 360px; margin: 40px auto; padding: 16px; }
+#auth-form { display: flex; flex-direction: column; gap: 8px; }
+#auth-form input, #auth-form select, #auth-form button { padding: 10px; font-size: 16px; }
+#auth-error { color: #c0392b; min-height: 1em; }
+
+/* ===== Chat screen: list on the left, conversation on the right ===== */
+#chat-view { display: flex; height: 100dvh; }        /* dvh = the visible height on phones */
+#sidebar { width: 280px; overflow-y: auto; border-right: 1px solid #ddd; padding: 8px; }
+#room-list { list-style: none; margin: 0; padding: 0; }
+#room-list li { padding: 10px; border-radius: 8px; cursor: pointer; }
+#room-list li.active { background: #e8f0fe; }
+.badge { background: #2b6cb0; color: white; border-radius: 10px; padding: 0 7px; font-size: 12px; margin-left: 6px; }
+
+#chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#chat header { padding: 8px; border-bottom: 1px solid #ddd; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ===== Messages ===== */
+#messages { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 8px; }
+.msg { max-width: 80%; margin: 4px 0; padding: 6px 10px; border-radius: 12px; background: #eee; }
+.msg.mine { margin-left: auto; background: #d4f5d0; }
+.msg.pending { opacity: 0.6; }
+.msg small { display: block; color: #666; font-size: 11px; margin-top: 2px; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }   /* keeps new lines and tabs exactly as typed */
+
+/* ===== Send box ===== */
+#send-form { display: flex; gap: 6px; padding: 6px; border-top: 1px solid #ddd; }
+#input { flex: 1; font-size: 16px; resize: none; }          /* 16px stops iPhone from zooming in */
+#send-form button { padding: 0 16px; }
+
+/* ===== Phones: show the list OR the chat, not both ===== */
+#back { display: none; }
+@media (max-width: 700px) {
+  #sidebar { width: 100%; border: 0; }
+  #chat { display: none; }
+  body.in-chat #sidebar { display: none; }
+  body.in-chat #chat { display: flex; }
+  #back { display: inline; }
+}
+/* ===== Colour theme (paste at the END of style.css) =====
+   Change the colours in one place: the variables below. */
+:root {
+  --main: #6c5ce7;          /* purple: buttons, header */
+  --main-dark: #5a4bd6;
+  --accent: #00b894;        /* green: my messages */
+  --bg-1: #a29bfe;          /* background gradient */
+  --bg-2: #74b9ff;
+  --card: #ffffff;
+  --their-msg: #f1f0ff;     /* other people's messages */
+}
+
+/* Login screen: gradient background and a white card */
+body { background: linear-gradient(135deg, var(--bg-1), var(--bg-2)); }
+#login-view {
+  background: var(--card);
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
+  margin-top: 60px;
+}
+#login-view h1 { color: var(--main); text-align: center; }
+#auth-form input, #auth-form select { border: 1px solid #d6d3ff; border-radius: 10px; }
+#auth-form button {
+  border: none; border-radius: 10px; color: white; background: var(--main); cursor: pointer;
+}
+#auth-form button:hover { background: var(--main-dark); }
+#auth-form button[value="register"] { background: var(--accent); }
+
+/* Chat screen */
+#chat-view { background: var(--card); }
+#sidebar { background: #f8f7ff; }
+#sidebar header { color: var(--main); font-weight: 600; }
+#room-list li:hover { background: #ecebff; }
+#room-list li.active { background: var(--main); color: white; }
+.badge { background: #e17055; }
+
+#chat header { background: var(--main); color: white; }
+#chat header button { background: white; color: var(--main); border: none; border-radius: 8px; padding: 4px 10px; }
+#messages { background: #fbfbff; }
+.msg { background: var(--their-msg); }
+.msg.mine { background: var(--accent); color: white; }
+.msg.mine small { color: #e6fff8; }
+
+#send-form button { background: var(--main); color: white; border: none; border-radius: 10px; }
+#input { border: 1px solid #d6d3ff; border-radius: 10px; padding: 8px; }
+#logout { background: #e17055; color: white; border: none; border-radius: 8px; padding: 4px 10px; }
+
