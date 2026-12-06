@@ -48,21 +48,35 @@ class ConnectionManager:
             )
 
     async def broadcast(self, room_id: int, message: dict):
-        connections = list(
-            self.active_connections.get(room_id, set())
-        )
+        while True:
+            previous_count = self.online_user_count(room_id)
 
-        async def send_to_client(websocket):
-            try:
-                await self.send_personal_message(
-                    websocket, message
-                )
-            except Exception:
-                self.disconnect(websocket, room_id)
+            connections = list(
+                self.active_connections.get(room_id, set())
+            )
 
-        await asyncio.gather(
-            *(send_to_client(ws) for ws in connections)
-        )
+            async def send_to_client(websocket):
+                try:
+                    await self.send_personal_message(
+                        websocket, message
+                    )
+                except Exception:
+                    self.disconnect(websocket, room_id)
+
+            await asyncio.gather(
+                *(send_to_client(ws) for ws in connections)
+            )
+
+            current_count = self.online_user_count(room_id)
+
+            if current_count == previous_count:
+                break
+
+            message = {
+                "type": "presence",
+                "room_id": room_id,
+                "online": current_count
+            }
 
     def connection_count(self):
         return sum(
@@ -85,6 +99,13 @@ class ConnectionManager:
         }
 
         return len(users)
+
+    async def broadcast_presence(self, room_id: int):
+        await self.broadcast(room_id, {
+            "type": "presence",
+            "room_id": room_id,
+            "online": self.online_user_count(room_id)
+        })
 
 
 manager = ConnectionManager()

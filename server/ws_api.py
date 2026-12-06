@@ -47,6 +47,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
     await manager.connect(websocket, room_id, user_id)
 
     try:
+        await manager.broadcast_presence(room_id)
+
         while True:
 
             # Receive and validate JSON
@@ -124,3 +126,4 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
 
     finally:
         manager.disconnect(websocket, room_id)
+        await manager.broadcast_presence(room_id)
