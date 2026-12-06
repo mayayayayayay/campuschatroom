@@ -1,6 +1,6 @@
 // =====================================================================
 // Campus Chat client (Student 3)
-// Part 1: state, helpers, login / register / logout, chat list
+// Parts: 1 login + chat list, 2 messages + outbox + HTTP polling, 3 WebSocket
 // Matches Rawan's REST API on branch p1-database:
 //   POST /api/register, POST /api/login -> { access_token, user: { username } }
 //   GET  /api/rooms -> { rooms: [ { room_id, room_name } ] }
@@ -198,6 +198,7 @@ $('#send-form').addEventListener('submit', (event) => {
 });
 
 async function sendOne(item) {
+  if (state.mode === 'ws') return sendOneWs(item);  // WebSocket mode sends through the socket instead
   if (item.sending) return;                         // already on its way
   item.sending = true;
   try {
@@ -266,15 +267,97 @@ function setStatus(online) {
   $('#status').textContent = online ? '● online' : '○ offline';
 }
 
-// ---------- Mode ----------
-// For now both modes use polling. Part 3 adds the real WebSocket mode.
+// ---------- Protocol 2: WebSocket ----------
+// Matches Student 2's server (branch student-2, server/ws_api.py):
+//   connect:  /ws/{room_id}?token=...   (one socket per chat)
+//   send:     { client_id, content }
+//   receive:  { type: 'message', id, client_id, room_id, sender, content, timestamp }
+//             { type: 'ack', client_id, id }     -> my message is stored
+//             { type: 'error', detail }
+//   close code 1008 = bad token or not a member: do not retry
+const sockets = {};      // room_id -> WebSocket
+let wsOn = false;        // true while WebSocket mode is running
+let wsTimer = null;
+
+function connectRoom(roomId) {
+  if (!wsOn || sockets[roomId]) return;             // already connected (or connecting)
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${scheme}://${location.host}/ws/${roomId}?token=${encodeURIComponent(state.token)}`);
+  sockets[roomId] = ws;
+
+  ws.onopen = async () => {
+    updateWsStatus();
+    try { await syncRoom(roomId); } catch {}        // catch up on anything missed while disconnected
+    flushOutbox();                                  // resend my unconfirmed messages
+  };
+
+  ws.onmessage = (event) => {
+    let data;
+    try { data = JSON.parse(event.data); } catch { return; }
+    if (data.type === 'message') {
+      receive(data);                                // same receive() as polling: dedupe + draw
+    } else if (data.type === 'ack') {
+      removeFromOutbox(data.client_id);             // stored on the server: stop resending
+      if (!state.seen.has(data.id)) syncRoom(roomId).catch(() => {}); // fetch it if no broadcast came
+      if (roomId === state.current) renderMessages();
+    } else if (data.type === 'error') {
+      console.warn('Server error:', data.detail);
+    }
+  };
+
+  ws.onclose = (event) => {
+    if (sockets[roomId] === ws) delete sockets[roomId];
+    updateWsStatus();
+    if (event.code === 1008) return;                // not allowed: retrying will not help
+    if (wsOn) setTimeout(() => connectRoom(roomId), 1000); // auto-reconnect after 1 s
+  };
+}
+
+function sendOneWs(item) {
+  const ws = sockets[item.room_id];
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ client_id: item.client_id, content: item.content }));
+  }
+  // not connected: it stays in the outbox and is resent on reconnect (same client_id, so no duplicate)
+}
+
+function updateWsStatus() {
+  const open = Object.values(sockets).some((ws) => ws.readyState === WebSocket.OPEN);
+  setStatus(open);
+}
+
+function startWebSocket() {
+  wsOn = true;
+  const check = async () => {
+    try { await loadRooms(); } catch {}             // new chats appear without a reload
+    for (const id of Object.keys(state.rooms)) connectRoom(Number(id));
+    flushOutbox();                                  // retry anything still unconfirmed
+    updateWsStatus();
+  };
+  check();
+  wsTimer = setInterval(check, 5000);
+}
+
+function stopWebSocket() {
+  wsOn = false;
+  clearInterval(wsTimer);
+  for (const ws of Object.values(sockets)) ws.close();
+  for (const id of Object.keys(sockets)) delete sockets[id];
+}
+
+// ---------- Mode: choose the protocol ----------
 function setMode(mode) {
   stopPolling();
+  stopWebSocket();
   state.mode = mode;
   localStorage.setItem('mode', mode);
   $('#mode').textContent = mode === 'ws' ? 'WebSocket' : 'HTTP polling';
-  startPolling();
+  if (mode === 'ws') startWebSocket();
+  else startPolling();
 }
+
+// Phone came back online: reconnect straight away instead of waiting.
+window.addEventListener('online', () => { if (state.token) setMode(state.mode); });
 
 // Already logged in from before? Go straight to the chat screen.
 if (state.token) startChat(state.mode);
