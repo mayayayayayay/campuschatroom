@@ -101,3 +101,30 @@ def test_slow_client_timeout():
         assert slow_client not in manager.send_locks
 
     asyncio.run(run_test())
+
+def test_unique_online_users():
+    async def run_test():
+        manager = ConnectionManager()
+
+        client1 = FakeWebSocket()
+        client2 = FakeWebSocket()
+        client3 = FakeWebSocket()
+
+        await manager.connect(client1, 1, 100)
+        await manager.connect(client2, 1, 100)
+        await manager.connect(client3, 1, 200)
+
+        assert manager.connection_count() == 3
+        assert manager.online_user_count(1) == 2
+        assert manager.online_user_count() == 2
+
+        manager.disconnect(client1, 1)
+        assert manager.online_user_count(1) == 2
+
+        manager.disconnect(client2, 1)
+        assert manager.online_user_count(1) == 1
+
+        manager.disconnect(client3, 1)
+        assert manager.online_user_count(1) == 0
+
+    asyncio.run(run_test())    

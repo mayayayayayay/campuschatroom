@@ -8,8 +8,12 @@ class ConnectionManager:
     def __init__(self):
         self.active_connections = {}
         self.send_locks = {}
+        self.connection_users = {}
 
-    async def connect(self, websocket: WebSocket, room_id: int):
+    async def connect(
+        self, websocket: WebSocket, room_id: int,
+        user_id: int = None
+    ):
         await websocket.accept()
 
         if room_id not in self.active_connections:
@@ -17,6 +21,7 @@ class ConnectionManager:
 
         self.active_connections[room_id].add(websocket)
         self.send_locks[websocket] = asyncio.Lock()
+        self.connection_users[websocket] = user_id
 
     def disconnect(self, websocket: WebSocket, room_id: int):
         if room_id in self.active_connections:
@@ -26,6 +31,7 @@ class ConnectionManager:
                 del self.active_connections[room_id]
 
         self.send_locks.pop(websocket, None)
+        self.connection_users.pop(websocket, None)
 
     async def send_personal_message(
         self, websocket: WebSocket, message: dict
@@ -63,6 +69,22 @@ class ConnectionManager:
             len(connections)
             for connections in self.active_connections.values()
         )
+
+    def online_user_count(self, room_id: int = None):
+        if room_id is None:
+            connections = self.connection_users.keys()
+        else:
+            connections = self.active_connections.get(
+                room_id, set()
+            )
+
+        users = {
+            self.connection_users.get(ws)
+            for ws in connections
+            if self.connection_users.get(ws) is not None
+        }
+
+        return len(users)
 
 
 manager = ConnectionManager()

@@ -44,7 +44,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
         return
 
     # Register the connection
-    await manager.connect(websocket, room_id)
+    await manager.connect(websocket, room_id, user_id)
 
     try:
         while True:
