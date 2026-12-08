@@ -1,7 +1,8 @@
-
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from server.db import init_db
 from server.ws_api import router as ws_router
@@ -28,9 +29,24 @@ app.include_router(rest_router)
 app.include_router(stats_router)
 
 
-@app.get("/")
-def home():
+@app.get("/health")
+def health():
     return {
         "status": "running",
         "message": "Campus Chat Room server is online"
     }
+
+
+# Serve the web client (index.html, app.js, style.css, stats.html) from the
+# same origin as the API, so phones only need to open http://<laptop-ip>:8000
+# and the page's relative /api and /ws URLs reach this server.
+#
+# This mount must stay LAST: it matches every path, so the API, WebSocket and
+# /stats routes registered above must be tried first.
+CLIENT_DIR = Path(__file__).resolve().parent.parent / "client"
+
+app.mount(
+    "/",
+    StaticFiles(directory=CLIENT_DIR, html=True),
+    name="client"
+)
