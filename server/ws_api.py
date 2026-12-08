@@ -60,7 +60,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
 
                 if not manager.is_connected(websocket, room_id):
                     break
-                    
+
             except (json.JSONDecodeError, UnicodeDecodeError):
                 await manager.send_personal_message(websocket, {
                     "type": "error",
@@ -72,6 +72,15 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
                 await manager.send_personal_message(websocket, {
                     "type": "error",
                     "detail": "Invalid message format."
+                })
+                continue
+
+            # Forward typing events without storing them
+            if data.get("type") == "typing":
+                await manager.broadcast(room_id, {
+                    "type": "typing",
+                    "room_id": room_id,
+                    "sender": user["username"]
                 })
                 continue
 
@@ -112,12 +121,19 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
 
             message = result["message"]
 
-            # Confirm successful storage
-            await manager.send_personal_message(websocket, {
-                "type": "ack",
-                "client_id": client_id,
-                "id": message["id"]
-            })
+            # A failed ACK must not prevent message delivery
+            try:
+                await manager.send_personal_message(websocket, {
+                    "type": "ack",
+                    "client_id": client_id,
+                    "id": message["id"]
+                })
+
+            except Exception:
+                await manager.close_connection(
+                    websocket, room_id
+                )
+                await manager.broadcast_presence(room_id)
 
             # Broadcast only newly created messages
             if result["created"]:
