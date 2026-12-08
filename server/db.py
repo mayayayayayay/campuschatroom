@@ -137,6 +137,11 @@ def register_user(username, password_hash):
     if not username:
         raise ValueError("Username cannot be empty.")
 
+    # ":" separates the two names in a 1:1 room name ("dm:alice:bob"),
+    # so a username containing it would break the client's parsing.
+    if ":" in username:
+        raise ValueError("Username cannot contain ':'.")
+
     connection = get_connection()
 
     try:
@@ -233,6 +238,10 @@ def create_room(room_name, created_by):
 
     if not room_name:
         raise ValueError("Room name cannot be empty.")
+
+    # The "dm:" prefix is reserved for 1:1 chats (see get_or_create_dm).
+    if room_name.lower().startswith("dm:"):
+        raise ValueError("Room names cannot start with 'dm:'.")
 
     connection = get_connection()
 
@@ -361,9 +370,193 @@ def get_rooms(user_id=None):
         connection.close()
 
 
+def create_group(room_name, creator_id, member_usernames):
+    """
+    Creates a group chat and adds the creator plus every listed user,
+    all in ONE transaction: either the whole group exists or nothing does.
+
+    member_usernames are the OTHER members (the creator is added
+    automatically). Names are matched case-insensitively and duplicates
+    are ignored. A group needs at least 3 members in total.
+
+    Raises ValueError for a bad name, unknown users, too few members or
+    a room name that is already taken.
+    """
+
+    room_name = room_name.strip()
+
+    if not room_name:
+        raise ValueError("Room name cannot be empty.")
+
+    if room_name.lower().startswith("dm:"):
+        raise ValueError("Room names cannot start with 'dm:'.")
+
+    connection = get_connection()
+
+    try:
+        creator = connection.execute(
+            "SELECT user_id, username FROM users WHERE user_id = ?",
+            (creator_id,)
+        ).fetchone()
+
+        if creator is None:
+            raise ValueError("Creator does not exist.")
+
+        member_ids = {creator["user_id"]}
+
+        for username in member_usernames:
+            user = connection.execute(
+                "SELECT user_id FROM users WHERE username = ?",
+                (username.strip(),)
+            ).fetchone()
+
+            if user is None:
+                raise LookupError(f"User '{username}' does not exist.")
+
+            member_ids.add(user["user_id"])
+
+        if len(member_ids) < 3:
+            raise ValueError("A group needs at least 3 members.")
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        try:
+            cursor = connection.execute("""
+                INSERT INTO rooms (room_name, created_by, created_at)
+                VALUES (?, ?, ?)
+            """, (room_name, creator_id, now))
+        except sqlite3.IntegrityError as error:
+            raise ValueError("Room name already exists.") from error
+
+        room_id = cursor.lastrowid
+
+        connection.executemany("""
+            INSERT INTO room_members (room_id, user_id, joined_at)
+            VALUES (?, ?, ?)
+        """, [(room_id, user_id, now) for user_id in member_ids])
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+    return get_room_by_id(room_id)
+
+
+def get_or_create_dm(user_id, other_username):
+    """
+    Returns the 1:1 room between a user and another user, creating it
+    if it does not exist yet.
+
+    The room name is "dm:" plus both usernames, lowercased and sorted, so
+    alice -> bob and bob -> alice always resolve to the SAME room. The
+    UNIQUE room_name constraint makes this safe when both users click
+    at the same moment.
+
+    Raises LookupError if the other user does not exist and ValueError
+    when a user tries to chat with themselves.
+    """
+
+    connection = get_connection()
+
+    try:
+        me = connection.execute(
+            "SELECT user_id, username FROM users WHERE user_id = ?",
+            (user_id,)
+        ).fetchone()
+
+        other = connection.execute(
+            "SELECT user_id, username FROM users WHERE username = ?",
+            (other_username.strip(),)
+        ).fetchone()
+
+        if me is None:
+            raise LookupError("User does not exist.")
+
+        if other is None:
+            raise LookupError(f"User '{other_username}' does not exist.")
+
+        if me["user_id"] == other["user_id"]:
+            raise ValueError("You cannot start a chat with yourself.")
+
+        first, second = sorted(
+            [me["username"].lower(), other["username"].lower()]
+        )
+        room_name = f"dm:{first}:{second}"
+        now = datetime.now(timezone.utc).isoformat()
+
+        connection.execute("""
+            INSERT OR IGNORE INTO rooms (room_name, created_by, created_at)
+            VALUES (?, ?, ?)
+        """, (room_name, user_id, now))
+
+        room = connection.execute(
+            "SELECT * FROM rooms WHERE room_name = ?", (room_name,)
+        ).fetchone()
+
+        for member_id in (me["user_id"], other["user_id"]):
+            connection.execute("""
+                INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at)
+                VALUES (?, ?, ?)
+            """, (room["room_id"], member_id, now))
+
+        connection.commit()
+
+        return dict(room)
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def list_users():
+    """
+    Returns every registered user (id and username only, never the
+    password hash), sorted by username. Used by the "new chat" screen.
+    """
+
+    connection = get_connection()
+
+    try:
+        users = connection.execute("""
+            SELECT user_id, username
+            FROM users
+            ORDER BY username COLLATE NOCASE
+        """).fetchall()
+
+        return [dict(user) for user in users]
+
+    finally:
+        connection.close()
+
+
 # --------------------------------------------------
 # MESSAGE OPERATIONS
 # --------------------------------------------------
+
+# Every message is returned in the same shape: the stored columns plus the
+# sender's username, so REST and WebSocket clients get identical fields.
+MESSAGE_SELECT = """
+    SELECT
+        messages.id,
+        messages.client_id,
+        messages.sender_id,
+        users.username AS sender,
+        messages.room_id,
+        messages.content,
+        messages.timestamp
+    FROM messages
+    JOIN users
+    ON messages.sender_id = users.user_id
+"""
+
 
 def save_message(client_id, sender_id, room_id, content):
     """
@@ -393,10 +586,8 @@ def save_message(client_id, sender_id, room_id, content):
         if not membership:
             raise ValueError("Sender is not a member of this room.")
 
-        existing = connection.execute("""
-            SELECT *
-            FROM messages
-            WHERE client_id = ?
+        existing = connection.execute(MESSAGE_SELECT + """
+            WHERE messages.client_id = ?
         """, (client_id,)).fetchone()
 
         if existing:
@@ -436,10 +627,8 @@ def save_message(client_id, sender_id, room_id, content):
 
         connection.commit()
 
-        message = connection.execute("""
-            SELECT *
-            FROM messages
-            WHERE id = ?
+        message = connection.execute(MESSAGE_SELECT + """
+            WHERE messages.id = ?
         """, (message_id,)).fetchone()
 
         return {

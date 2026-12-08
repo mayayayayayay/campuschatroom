@@ -1,3 +1,4 @@
+import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -7,8 +8,13 @@ from server.db import (
     get_user_by_username,
     get_rooms,
     save_message,
-    get_messages
+    get_messages,
+    list_users,
+    create_group,
+    get_or_create_dm
 )
+
+from server.manager import manager
 
 from server.common import (
     hash_password,
@@ -40,6 +46,15 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=30)
     password: str = Field(min_length=1, max_length=128)
+
+
+class DmRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=30)
+
+
+class GroupRequest(BaseModel):
+    room_name: str = Field(min_length=1, max_length=50)
+    members: list[str] = Field(max_length=100)
 
 
 class MessageRequest(BaseModel):
@@ -85,6 +100,13 @@ def register(request: RegisterRequest):
         raise HTTPException(
             status_code=400,
             detail="Password cannot be empty."
+        )
+
+    # ":" is reserved: it separates names in 1:1 room names ("dm:alice:bob").
+    if ":" in username:
+        raise HTTPException(
+            status_code=400,
+            detail="Username cannot contain ':'."
         )
 
     # Hash the password before storing it.
@@ -169,14 +191,97 @@ def retrieve_rooms(
 
 
 # ==========================================
+# 6b. USERS, 1:1 CHATS AND GROUPS
+# ==========================================
+
+@router.get("/users")
+def retrieve_users(
+    current_user: dict = Depends(get_current_user)
+):
+    """List every user, so the client can start a chat or build a group."""
+
+    return {
+        "users": list_users()
+    }
+
+
+@router.post("/dm")
+def start_dm(
+    request: DmRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Open (or reuse) the 1:1 chat with another user.
+    Asking twice, or from either side, returns the same room.
+    """
+
+    try:
+        room = get_or_create_dm(
+            current_user["user_id"],
+            request.username
+        )
+
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    return {
+        "room": room
+    }
+
+
+@router.post("/rooms", status_code=201)
+def create_group_room(
+    request: GroupRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Create a group chat. The creator is added automatically;
+    `members` lists the other usernames (at least 2 of them).
+    """
+
+    try:
+        room = create_group(
+            request.room_name,
+            current_user["user_id"],
+            request.members
+        )
+
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+    except ValueError as error:
+        message = str(error)
+
+        # A taken name is a conflict; everything else is a bad request.
+        status = 409 if "already exists" in message else 400
+
+        raise HTTPException(status_code=status, detail=message)
+
+    return {
+        "room": room
+    }
+
+
+# ==========================================
 # 7. SEND A MESSAGE
 # ==========================================
 
 @router.post("/messages", status_code=201)
-def send_message(
+async def send_message(
     request: MessageRequest,
     current_user: dict = Depends(get_current_user)
 ):
+    """
+    Store a message sent over HTTP.
+
+    The database calls are blocking, so they run in a worker thread
+    (the same way ws_api.py does it). A newly stored message is also
+    pushed to everyone connected by WebSocket in that room, so phones
+    using different protocols still see each other's messages live.
+    """
 
     if not request.content.strip():
         raise HTTPException(
@@ -187,24 +292,36 @@ def send_message(
     user_id = current_user["user_id"]
 
     # Make sure the user belongs to this room.
-    if not check_room_membership(user_id, request.room_id):
+    is_member = await asyncio.to_thread(
+        check_room_membership, user_id, request.room_id
+    )
+
+    if not is_member:
         raise HTTPException(
             status_code=403,
             detail="You are not a member of this room."
         )
 
     try:
-        result = save_message(
+        result = await asyncio.to_thread(
+            save_message,
             client_id=request.client_id,
             sender_id=user_id,
             room_id=request.room_id,
-            content=request.content.strip()
+            content=request.content
         )
 
     except ValueError as error:
         raise HTTPException(
             status_code=400,
             detail=str(error)
+        )
+
+    # Only a NEW message is broadcast; a retry of a stored one is not.
+    if result["created"]:
+        await manager.broadcast(
+            request.room_id,
+            {"type": "message", **result["message"]}
         )
 
     return {
@@ -245,4 +362,3 @@ def retrieve_messages(
         "last_seen": last_seen,
         "count": len(messages)
     }
-

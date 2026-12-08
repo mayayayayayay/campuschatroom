@@ -126,3 +126,58 @@ def test_get_messages_after_last_seen(setup_database):
 
     assert len(messages) == 1
     assert messages[0]["content"] == "Second"
+# TEST: Two users opening the same 1:1 chat at the same moment
+# must end up in ONE room, with both as members.
+def test_dm_created_concurrently_is_one_room(setup_database):
+    import threading
+
+    alice = setup_database.register_user("alice", "hash")
+    bob = setup_database.register_user("bob", "hash")
+
+    results = []
+
+    def open_dm(user, other):
+        results.append(
+            setup_database.get_or_create_dm(user["user_id"], other)["room_id"]
+        )
+
+    threads = []
+    for _ in range(3):
+        threads.append(threading.Thread(target=open_dm, args=(alice, "bob")))
+        threads.append(threading.Thread(target=open_dm, args=(bob, "alice")))
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(results) == 6
+    assert len(set(results)) == 1
+
+    members = setup_database.get_rooms(alice["user_id"])
+    assert sum(r["room_name"] == "dm:alice:bob" for r in members) == 1
+
+
+# TEST: A failed group creation leaves nothing behind.
+def test_failed_group_creation_is_atomic(setup_database):
+    alice = setup_database.register_user("alice", "hash")
+    setup_database.register_user("bob", "hash")
+
+    with pytest.raises(LookupError):
+        setup_database.create_group("Ghosts", alice["user_id"], ["bob", "ghost"])
+
+    names = [r["room_name"] for r in setup_database.get_rooms()]
+    assert "Ghosts" not in names
+
+
+# TEST: save_message returns the sender's name in both paths.
+def test_save_message_includes_sender(setup_database):
+    alice = setup_database.register_user("alice", "hash")
+    general = setup_database.get_rooms()[0]["room_id"]
+
+    first = setup_database.save_message("m1", alice["user_id"], general, "hi")
+    retry = setup_database.save_message("m1", alice["user_id"], general, "hi")
+
+    assert first["message"]["sender"] == "alice"
+    assert retry["message"]["sender"] == "alice"
+    assert retry["created"] is False
