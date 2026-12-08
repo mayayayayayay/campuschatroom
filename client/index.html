@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Campus Chat</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Screen 1: login -->
+  <section id="login-view">
+    <h1>Campus Chat</h1>
+    <form id="auth-form">
+      <input id="username" placeholder="Username" autocomplete="username" required>
+      <input id="password" type="password" placeholder="Password" required>
+      <select id="mode-select">
+        <option value="ws">WebSocket</option>
+        <option value="http">HTTP polling</option>
+      </select>
+      <button name="action" value="login">Log in</button>
+      <button name="action" value="register">Register</button>
+      <p id="auth-error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- Screen 2: chat (hidden until login) -->
+  <section id="chat-view" hidden>
+    <aside id="sidebar">
+      <header><b id="me"></b> <button id="logout">Log out</button></header>
+      <h2>Chats</h2>
+      <div id="new-buttons">
+        <button id="new-dm">+ Chat</button>
+        <button id="new-group">+ Group</button>
+      </div>
+
+      <!-- New chat / new group panel (hidden until a + button is pressed) -->
+      <div id="new-panel" hidden>
+        <h3 id="new-title"></h3>
+        <input id="group-name" placeholder="Group name" maxlength="50">
+        <input id="user-search" placeholder="Search people">
+        <ul id="user-list"></ul>
+        <p id="new-error" role="alert"></p>
+        <button id="new-create">Create group</button>
+        <button id="new-cancel">Cancel</button>
+      </div>
+
+      <ul id="room-list"></ul>
+    </aside>
+    <main id="chat">
+      <header>
+        <button id="back">Back</button>
+        <b id="chat-title"></b>
+        <span id="online-count"></span>
+        <span id="mode"></span>
+        <span id="status"></span>
+      </header>
+      <ul id="messages"></ul>
+      <div id="typing" hidden></div>
+      <form id="send-form">
+        <textarea id="input" rows="2" placeholder="Message"></textarea>
+        <button>Send</button>
+      </form>
+    </main>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>
