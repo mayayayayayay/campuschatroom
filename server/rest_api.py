@@ -16,6 +16,7 @@ from server.common import (
     create_access_token,
     get_current_user
 )
+from server.stats import stats
 
 
 # ==========================================
@@ -207,6 +208,9 @@ def send_message(
             detail=str(error)
         )
 
+    if result["created"]:
+        stats.record_message("http", len(request.content.strip().encode("utf-8")))
+
     return {
         "message": result["message"],
         "created": result["created"]
@@ -233,6 +237,8 @@ def retrieve_messages(
             status_code=403,
             detail="You are not a member of this room."
         )
+
+    stats.record_http_poll(user_id)
 
     messages = get_messages(
         room_id=room_id,
