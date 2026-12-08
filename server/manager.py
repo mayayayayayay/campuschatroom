@@ -1,3 +1,4 @@
+
 import asyncio
 
 from fastapi import WebSocket
@@ -33,6 +34,24 @@ class ConnectionManager:
         self.send_locks.pop(websocket, None)
         self.connection_users.pop(websocket, None)
 
+    def is_connected(self, websocket: WebSocket, room_id: int):
+        return websocket in self.active_connections.get(
+            room_id, set()
+        )
+
+    async def close_connection(
+        self, websocket: WebSocket, room_id: int
+    ):
+        self.disconnect(websocket, room_id)
+
+        try:
+            await asyncio.wait_for(
+                websocket.close(code=1011),
+                timeout=2.0
+            )
+        except Exception:
+            pass
+
     async def send_personal_message(
         self, websocket: WebSocket, message: dict
     ):
@@ -61,7 +80,9 @@ class ConnectionManager:
                         websocket, message
                     )
                 except Exception:
-                    self.disconnect(websocket, room_id)
+                    await self.close_connection(
+                        websocket, room_id
+                    )
 
             await asyncio.gather(
                 *(send_to_client(ws) for ws in connections)

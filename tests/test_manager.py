@@ -8,12 +8,18 @@ class FakeWebSocket:
     def __init__(self):
         self.accepted = False
         self.messages = []
+        self.closed = False
+        self.close_code = None
 
     async def accept(self):
         self.accepted = True
 
     async def send_json(self, message):
         self.messages.append(message)
+
+    async def close(self, code=1000):
+        self.closed = True
+        self.close_code = code
 
 
 def test_connect():
@@ -77,6 +83,8 @@ def test_room_isolation():
 
     assert client1.messages == [message]
     assert client2.messages == []
+
+
 def test_slow_client_timeout():
 
     class SlowWebSocket(FakeWebSocket):
@@ -102,7 +110,9 @@ def test_slow_client_timeout():
 
     asyncio.run(run_test())
 
+
 def test_unique_online_users():
+
     async def run_test():
         manager = ConnectionManager()
 
@@ -127,8 +137,11 @@ def test_unique_online_users():
         manager.disconnect(client3, 1)
         assert manager.online_user_count(1) == 0
 
-    asyncio.run(run_test())    
+    asyncio.run(run_test())
+
+
 def test_presence_events():
+
     async def run_test():
         manager = ConnectionManager()
 
@@ -161,8 +174,11 @@ def test_presence_events():
             "online": 1
         }
 
-    asyncio.run(run_test())   
+    asyncio.run(run_test())
+
+
 def test_presence_after_slow_client_timeout():
+
     class SlowWebSocket(FakeWebSocket):
         async def send_json(self, message):
             await asyncio.sleep(10)
@@ -192,4 +208,54 @@ def test_presence_after_slow_client_timeout():
             "online": 1
         }
 
-    asyncio.run(run_test())    
+    asyncio.run(run_test())
+
+
+def test_physical_socket_closure():
+
+    class FailingWebSocket(FakeWebSocket):
+        async def send_json(self, message):
+            raise RuntimeError("Simulated send failure")
+
+    async def run_test():
+        manager = ConnectionManager()
+
+        client = FailingWebSocket()
+
+        await manager.connect(client, 1, 100)
+
+        await manager.broadcast(1, {
+            "content": "Test closure"
+        })
+
+        assert client.closed is True
+        assert client.close_code == 1011
+        assert manager.connection_count() == 0
+        assert manager.online_user_count() == 0
+        assert client not in manager.send_locks
+        assert client not in manager.connection_users
+        assert 1 not in manager.active_connections
+
+    asyncio.run(run_test())
+
+
+def test_removed_client_connection_status():
+
+    async def run_test():
+        manager = ConnectionManager()
+
+        client = FakeWebSocket()
+
+        await manager.connect(client, 1, 100)
+
+        assert manager.is_connected(client, 1)
+        assert not manager.is_connected(client, 2)
+
+        manager.disconnect(client, 1)
+
+        assert not manager.is_connected(client, 1)
+        assert client not in manager.send_locks
+        assert client not in manager.connection_users
+        assert manager.connection_count() == 0
+
+    asyncio.run(run_test())

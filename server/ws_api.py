@@ -51,10 +51,16 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int):
 
         while True:
 
+            if not manager.is_connected(websocket, room_id):
+                break
+
             # Receive and validate JSON
             try:
                 data = await websocket.receive_json()
 
+                if not manager.is_connected(websocket, room_id):
+                    break
+                    
             except (json.JSONDecodeError, UnicodeDecodeError):
                 await manager.send_personal_message(websocket, {
                     "type": "error",
