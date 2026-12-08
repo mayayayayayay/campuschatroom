@@ -10,6 +10,7 @@ class ConnectionManager:
         self.active_connections = {}
         self.send_locks = {}
         self.connection_users = {}
+        self.presence_locks = {}
 
     async def connect(
         self, websocket: WebSocket, room_id: int,
@@ -60,44 +61,54 @@ class ConnectionManager:
         if lock is None:
             return
 
-        async with lock:
-            await asyncio.wait_for(
-                websocket.send_json(message),
-                timeout=2.0
-            )
+        async def send_with_lock():
+            async with lock:
+
+                if self.send_locks.get(websocket) is not lock:
+                    return
+
+                await websocket.send_json(message)
+
+        await asyncio.wait_for(
+            send_with_lock(),
+            timeout=2.0
+        )
+
+    async def _broadcast_once(
+        self, room_id: int, message: dict
+    ):
+        connections = list(
+            self.active_connections.get(room_id, set())
+        )
+
+        async def send_to_client(websocket):
+            try:
+                await self.send_personal_message(
+                    websocket, message
+                )
+            except Exception:
+                await self.close_connection(
+                    websocket, room_id
+                )
+
+        await asyncio.gather(
+            *(send_to_client(ws) for ws in connections)
+        )
 
     async def broadcast(self, room_id: int, message: dict):
-        while True:
-            previous_count = self.online_user_count(room_id)
 
-            connections = list(
-                self.active_connections.get(room_id, set())
-            )
+        if message.get("type") == "presence":
+            await self.broadcast_presence(room_id)
+            return
 
-            async def send_to_client(websocket):
-                try:
-                    await self.send_personal_message(
-                        websocket, message
-                    )
-                except Exception:
-                    await self.close_connection(
-                        websocket, room_id
-                    )
+        previous_count = self.online_user_count(room_id)
 
-            await asyncio.gather(
-                *(send_to_client(ws) for ws in connections)
-            )
+        await self._broadcast_once(room_id, message)
 
-            current_count = self.online_user_count(room_id)
+        current_count = self.online_user_count(room_id)
 
-            if current_count == previous_count:
-                break
-
-            message = {
-                "type": "presence",
-                "room_id": room_id,
-                "online": current_count
-            }
+        if current_count != previous_count:
+            await self.broadcast_presence(room_id)
 
     def connection_count(self):
         return sum(
@@ -122,11 +133,29 @@ class ConnectionManager:
         return len(users)
 
     async def broadcast_presence(self, room_id: int):
-        await self.broadcast(room_id, {
-            "type": "presence",
-            "room_id": room_id,
-            "online": self.online_user_count(room_id)
-        })
+
+        if room_id not in self.presence_locks:
+            self.presence_locks[room_id] = asyncio.Lock()
+
+        lock = self.presence_locks[room_id]
+
+        async with lock:
+
+            while True:
+                previous_count = self.online_user_count(room_id)
+
+                message = {
+                    "type": "presence",
+                    "room_id": room_id,
+                    "online": previous_count
+                }
+
+                await self._broadcast_once(room_id, message)
+
+                current_count = self.online_user_count(room_id)
+
+                if current_count == previous_count:
+                    break
 
 
 manager = ConnectionManager()
