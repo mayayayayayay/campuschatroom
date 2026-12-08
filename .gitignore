@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+chatroom.db
+.env
+.pytest_cache/
+*.sqlite3
+compress/
+compress.zip

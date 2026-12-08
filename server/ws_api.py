@@ -1,0 +1,126 @@
+
+import asyncio
+import json
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from server.manager import manager
+from server.common import decode_access_token
+from server.db import get_user_by_id, get_rooms, save_message
+
+
+router = APIRouter()
+
+
+@router.websocket("/ws/{room_id}")
+async def websocket_endpoint(websocket: WebSocket, room_id: int):
+
+    # Authenticate the user
+    token = websocket.query_params.get("token")
+
+    if not token:
+        await websocket.close(code=1008)
+        return
+
+    payload = decode_access_token(token)
+
+    if payload is None:
+        await websocket.close(code=1008)
+        return
+
+    user_id = payload["user_id"]
+
+    user = await asyncio.to_thread(get_user_by_id, user_id)
+
+    if user is None:
+        await websocket.close(code=1008)
+        return
+
+    # Check room membership
+    rooms = await asyncio.to_thread(get_rooms, user_id)
+
+    if not any(room["room_id"] == room_id for room in rooms):
+        await websocket.close(code=1008)
+        return
+
+    # Register the connection
+    await manager.connect(websocket, room_id)
+
+    try:
+        while True:
+
+            # Receive and validate JSON
+            try:
+                data = await websocket.receive_json()
+
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                await manager.send_personal_message(websocket, {
+                    "type": "error",
+                    "detail": "Invalid JSON format."
+                })
+                continue
+
+            if not isinstance(data, dict):
+                await manager.send_personal_message(websocket, {
+                    "type": "error",
+                    "detail": "Invalid message format."
+                })
+                continue
+
+            client_id = data.get("client_id")
+            content = data.get("content")
+
+            # Validate message fields
+            if (
+                not isinstance(client_id, str)
+                or not client_id.strip()
+                or len(client_id) > 100
+                or not isinstance(content, str)
+                or not content.strip()
+                or len(content) > 5000
+            ):
+                await manager.send_personal_message(websocket, {
+                    "type": "error",
+                    "detail": "Invalid message ID or content."
+                })
+                continue
+
+            # Save the message
+            try:
+                result = await asyncio.to_thread(
+                    save_message,
+                    client_id,
+                    user_id,
+                    room_id,
+                    content
+                )
+
+            except ValueError as error:
+                await manager.send_personal_message(websocket, {
+                    "type": "error",
+                    "detail": str(error)
+                })
+                continue
+
+            message = result["message"]
+
+            # Confirm successful storage
+            await manager.send_personal_message(websocket, {
+                "type": "ack",
+                "client_id": client_id,
+                "id": message["id"]
+            })
+
+            # Broadcast only newly created messages
+            if result["created"]:
+                await manager.broadcast(room_id, {
+                    "type": "message",
+                    **message,
+                    "sender": user["username"]
+                })
+
+    except WebSocketDisconnect:
+        pass
+
+    finally:
+        manager.disconnect(websocket, room_id)
